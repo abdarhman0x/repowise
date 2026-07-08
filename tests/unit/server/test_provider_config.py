@@ -160,6 +160,47 @@ def test_list_provider_status_surfaces_custom_model(clean_env, tmp_path):
     assert openai["configured"] is True  # key seen via repo .env
 
 
+def test_bedrock_in_catalog_with_fallback_models(clean_env, tmp_path, monkeypatch):
+    # Isolate from the developer's ~/.aws so configured stays false.
+    monkeypatch.setattr(pc.Path, "home", lambda: tmp_path / "no-aws-home")
+
+    status = pc.list_provider_status()
+    bedrock = next(p for p in status["providers"] if p["id"] == "bedrock")
+
+    assert bedrock["name"] == "Amazon Bedrock"
+    assert bedrock["requires_key"] is False
+    assert bedrock["configured"] is False
+    assert "anthropic.claude-sonnet-4-6" in bedrock["models"]
+    assert bedrock["default_model"] == "anthropic.claude-sonnet-4-6"
+
+
+def test_bedrock_configured_via_env_and_passes_region(clean_env, tmp_path, monkeypatch):
+    clean_env["AWS_ACCESS_KEY_ID"] = "AKIATEST"
+    clean_env["AWS_SECRET_ACCESS_KEY"] = "secret"
+    clean_env["BEDROCK_REGION"] = "eu-west-1"
+    monkeypatch.setattr(pc.Path, "home", lambda: tmp_path / "no-aws-home")
+
+    # Skip the live AWS list call; keep the catalog fallback.
+    monkeypatch.setattr(pc, "_bedrock_live_models", lambda fallback, **_kw: list(fallback))
+
+    status = pc.list_provider_status()
+    bedrock = next(p for p in status["providers"] if p["id"] == "bedrock")
+    assert bedrock["configured"] is True
+
+    captured: dict = {}
+    monkeypatch.setattr(
+        "repowise.core.providers.llm.registry.get_provider",
+        lambda provider_id, **kw: captured.update({"id": provider_id, **kw}) or object(),
+    )
+    pc.get_chat_provider_instance(
+        provider_override="bedrock",
+        model_override="anthropic.claude-sonnet-4-6",
+    )
+    assert captured["id"] == "bedrock"
+    assert captured["model"] == "anthropic.claude-sonnet-4-6"
+    assert captured["region"] == "eu-west-1"
+
+
 def test_repo_env_key_enables_autodetect(clean_env, tmp_path):
     # No provider in config — only a key in the repo .env. Auto-detect should
     # still find it (without the server holding the key in its own environ).

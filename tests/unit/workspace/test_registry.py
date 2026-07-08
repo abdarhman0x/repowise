@@ -117,11 +117,37 @@ class TestResolveRepoParam:
         registry = RepoRegistry(tmp_path, config)
         assert registry.resolve_repo_param("frontend") == "frontend"
 
+    def test_absolute_path_maps_to_alias(self, tmp_path: Path) -> None:
+        config = _make_workspace(tmp_path, ["backend", "frontend"])
+        registry = RepoRegistry(tmp_path, config)
+        abs_path = str((tmp_path / "frontend").resolve())
+        assert registry.resolve_repo_param(abs_path) == "frontend"
+
+    def test_nested_path_maps_to_containing_repo(self, tmp_path: Path) -> None:
+        config = _make_workspace(tmp_path, ["backend", "frontend"])
+        registry = RepoRegistry(tmp_path, config)
+        nested = tmp_path / "backend" / "src" / "main.py"
+        nested.parent.mkdir(parents=True, exist_ok=True)
+        nested.write_text("x", encoding="utf-8")
+        assert registry.resolve_repo_param(str(nested)) == "backend"
+
+    def test_relative_path_maps_to_alias(self, tmp_path: Path) -> None:
+        config = _make_workspace(tmp_path, ["backend", "frontend"])
+        registry = RepoRegistry(tmp_path, config)
+        assert registry.resolve_repo_param("frontend") == "frontend"
+        assert registry.resolve_repo_param("./backend") == "backend"
+
     def test_invalid_alias_raises(self, tmp_path: Path) -> None:
         config = _make_workspace(tmp_path, ["backend", "frontend"])
         registry = RepoRegistry(tmp_path, config)
         with pytest.raises(ValueError, match="Unknown repo"):
             registry.resolve_repo_param("nonexistent")
+
+    def test_invalid_path_raises(self, tmp_path: Path) -> None:
+        config = _make_workspace(tmp_path, ["backend", "frontend"])
+        registry = RepoRegistry(tmp_path, config)
+        with pytest.raises(ValueError, match="Unknown repo"):
+            registry.resolve_repo_param(str(tmp_path / "other"))
 
 
 # ---------------------------------------------------------------------------

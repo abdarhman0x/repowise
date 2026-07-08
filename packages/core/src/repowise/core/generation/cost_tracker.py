@@ -69,6 +69,10 @@ def _get_pricing(model: str) -> dict[str, float]:
         return {"input": 0.0, "output": 0.0}
     if model in _PRICING:
         return _PRICING[model]
+    # Bedrock model IDs / inference profiles: anthropic.claude-… or us.anthropic.claude-…
+    leaf = model.rsplit(".", 1)[-1] if "." in model else model
+    if leaf in _PRICING:
+        return _PRICING[leaf]
     if model not in _warned_models:
         log.warning("cost_tracker.unknown_model", model=model, fallback=_FALLBACK_PRICING)
         _warned_models.add(model)

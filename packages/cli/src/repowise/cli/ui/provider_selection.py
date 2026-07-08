@@ -25,6 +25,7 @@ _PROVIDER_DEFAULTS: dict[str, str] = {
     "openai": "gpt-5.4-nano",
     "anthropic": "claude-sonnet-4-6",
     "deepseek": "deepseek-v4-flash",
+    "bedrock": "anthropic.claude-sonnet-4-6",
     "codex_cli": "codex_cli/default",
     "opencode": "opencode/default",
     "ollama": "llama3.2",
@@ -37,6 +38,7 @@ _PROVIDER_ENV: dict[str, str] = {
     "openai": "OPENAI_API_KEY",
     "anthropic": "ANTHROPIC_API_KEY",
     "deepseek": "DEEPSEEK_API_KEY",
+    "bedrock": "__AWS_CREDENTIALS__",
     "codex_cli": "__CODEX_CLI__",
     "opencode": "__OPENCODE_CLI__",
     "ollama": "OLLAMA_BASE_URL",
@@ -48,6 +50,7 @@ _PROVIDER_SIGNUP: dict[str, str] = {
     "openai": "https://platform.openai.com/api-keys",
     "anthropic": "https://console.anthropic.com/settings/keys",
     "deepseek": "https://platform.deepseek.com/api_keys",
+    "bedrock": "https://docs.aws.amazon.com/bedrock/latest/userguide/getting-started.html",
     "codex_cli": "https://developers.openai.com/codex/cli",
     "opencode": "https://opencode.ai",
     "ollama": "https://ollama.com/download",
@@ -79,6 +82,19 @@ def _detect_opencode_status() -> bool:
     return shutil.which("opencode") is not None
 
 
+def _detect_bedrock_credentials() -> bool:
+    """Return True when the AWS credential chain looks ready for Bedrock."""
+    if os.environ.get("AWS_ACCESS_KEY_ID") and os.environ.get("AWS_SECRET_ACCESS_KEY"):
+        return True
+    if os.environ.get("AWS_PROFILE") or os.environ.get("BEDROCK_PROFILE"):
+        return True
+    if os.environ.get("AWS_WEB_IDENTITY_TOKEN_FILE") and os.environ.get("AWS_ROLE_ARN"):
+        return True
+    # Shared credentials / config files used by boto3's default chain.
+    aws_dir = Path.home() / ".aws"
+    return (aws_dir / "credentials").is_file() or (aws_dir / "config").is_file()
+
+
 def _detect_provider_status() -> dict[str, str]:
     """Return {provider: env_var_name} for providers whose key is set."""
     status: dict[str, str] = {}
@@ -86,6 +102,9 @@ def _detect_provider_status() -> dict[str, str]:
         if prov == "gemini":
             if os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"):
                 status[prov] = env_var
+        elif prov == "bedrock":
+            if _detect_bedrock_credentials():
+                status[prov] = "AWS credentials"
         elif prov == "codex_cli":
             installed, logged_in = _detect_codex_cli_status()
             if installed and logged_in:
@@ -194,6 +213,29 @@ def _interactive_provider_name(
                     f"  [{WARN}]Codex CLI is not logged in. Run 'codex login' and retry, "
                     "or select another provider.[/]"
                 )
+            return _interactive_provider_name(console, model_flag, repo_path=repo_path)
+        if chosen == "bedrock":
+            signup_url = _PROVIDER_SIGNUP.get("bedrock", "")
+            console.print()
+            console.print(
+                "  [bold]bedrock[/bold] uses the AWS credential chain "
+                "(env vars, shared credentials, IAM role, or SSO)."
+            )
+            console.print(
+                "  Set [cyan]AWS_ACCESS_KEY_ID[/cyan] + [cyan]AWS_SECRET_ACCESS_KEY[/cyan], "
+                "or [cyan]AWS_PROFILE[/cyan] / [cyan]BEDROCK_PROFILE[/cyan]."
+            )
+            console.print(
+                "  Optional region: [cyan]BEDROCK_REGION[/cyan] / "
+                "[cyan]AWS_REGION[/cyan] (default: us-east-1)."
+            )
+            if signup_url:
+                console.print(f"  Setup guide: [{BRAND}]{signup_url}[/]")
+            console.print()
+            console.print(
+                f"  [{WARN}]AWS credentials not detected. Configure them and retry, "
+                "or select another provider.[/]"
+            )
             return _interactive_provider_name(console, model_flag, repo_path=repo_path)
         if chosen == "opencode":
             console.print()

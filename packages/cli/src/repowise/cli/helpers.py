@@ -740,6 +740,10 @@ def resolve_provider(
             kwargs["api_key"] = os.environ["LITELLM_API_KEY"]
         elif provider_name == "ollama" and os.environ.get("OLLAMA_BASE_URL"):
             kwargs["base_url"] = os.environ["OLLAMA_BASE_URL"]
+        elif provider_name == "bedrock":
+            kwargs["region"] = os.environ.get("AWS_REGION_NAME")
+            kwargs["profile"] = os.environ.get("BEDROCK_PROFILE") or os.environ.get("AWS_PROFILE")
+            section = cfg.get("bedrock")
 
         return get_provider(provider_name, **kwargs)
 
@@ -864,6 +868,24 @@ def validate_provider_config(provider_name: str | None = None) -> list[str]:
                     "  Models:   opencode models (list available models)\n"
                     "  More:     https://opencode.ai\n"
                     "  Usage:    repowise init --provider opencode --model opencode/openai/gpt-5"
+                )
+            return warnings
+
+        if provider_name == "bedrock":
+            has_keys = _is_env_var_set("AWS_ACCESS_KEY_ID") and _is_env_var_set(
+                "AWS_SECRET_ACCESS_KEY"
+            )
+            has_profile = _is_env_var_set("AWS_PROFILE") or _is_env_var_set("BEDROCK_PROFILE")
+            has_web_identity = _is_env_var_set("AWS_WEB_IDENTITY_TOKEN_FILE") and _is_env_var_set(
+                "AWS_ROLE_ARN"
+            )
+            aws_dir = Path.home() / ".aws"
+            has_files = (aws_dir / "credentials").is_file() or (aws_dir / "config").is_file()
+            if not (has_keys or has_profile or has_web_identity or has_files):
+                warnings.append(
+                    "Provider 'bedrock' requires AWS credentials "
+                    "(AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY, AWS_PROFILE, "
+                    "or ~/.aws credentials)."
                 )
             return warnings
 

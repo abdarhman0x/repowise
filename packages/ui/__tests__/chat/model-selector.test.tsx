@@ -64,4 +64,30 @@ describe("ModelSelector shell", () => {
     fireEvent.click(screen.getByText("Anthropic · claude-opus-4-7"));
     expect(screen.getByText("Add key")).toBeInTheDocument();
   });
+
+  it("hides Add-key for providers that do not use API keys", () => {
+    render(
+      <ModelSelector
+        providers={[
+          {
+            id: "bedrock",
+            name: "Amazon Bedrock",
+            models: ["anthropic.claude-sonnet-4-6"],
+            default_model: "anthropic.claude-sonnet-4-6",
+            configured: false,
+            requires_key: false,
+          },
+        ]}
+        activeProvider={null}
+        activeModel={null}
+        onActivate={vi.fn()}
+        onSaveKey={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByText("Select model"));
+    expect(screen.queryByText("Add key")).not.toBeInTheDocument();
+    expect(
+      screen.getByText("anthropic.claude-sonnet-4-6"),
+    ).toBeInTheDocument();
+  });
 });

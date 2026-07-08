@@ -17,6 +17,8 @@ export interface ModelSelectorProvider {
   models: string[];
   default_model: string;
   configured: boolean;
+  /** When false, auth is not an API-key form (e.g. Ollama, Bedrock/AWS). */
+  requires_key?: boolean;
 }
 
 export interface ModelSelectorProps {
@@ -114,7 +116,7 @@ export function ModelSelector({
                       >
                         {provider.name}
                       </span>
-                      {!isConfigured && (
+                      {!isConfigured && provider.requires_key !== false && (
                         <button
                           onClick={(e) => {
                             e.stopPropagation();

@@ -6,12 +6,13 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from repowise.core.persistence.models import (
-    DeadCodeFinding,
-    GitMetadata,
-    GraphEdge,
-    GraphNode,
+from repowise.core.persistence.crud.graph import (
+    get_graph_node,
+    get_graph_nodes_by_ids,
+    list_graph_edges,
+    list_graph_nodes,
 )
+from repowise.core.persistence.models import DeadCodeFinding, GitMetadata, GraphNode
 from repowise.server.deps import get_db_session
 from repowise.server.routers.graph._common import with_repo
 from repowise.server.schemas import (
@@ -49,21 +50,14 @@ async def ego_graph(
     except ImportError:
         raise HTTPException(status_code=501, detail="networkx not available") from None
 
-    edge_result = await session.execute(select(GraphEdge).where(GraphEdge.repository_id == repo_id))
-    edges = edge_result.scalars().all()
+    edges = await list_graph_edges(session, repo_id)
 
     graph: nx.DiGraph = nx.DiGraph()
     for e in edges:
         graph.add_edge(e.source_node_id, e.target_node_id)
 
     if node_id not in graph:
-        node_check = await session.execute(
-            select(GraphNode).where(
-                GraphNode.repository_id == repo_id,
-                GraphNode.node_id == node_id,
-            )
-        )
-        if node_check.scalar_one_or_none() is None:
+        if await get_graph_node(session, repo_id, node_id) is None:
             raise HTTPException(status_code=404, detail=f"Node '{node_id}' not found")
         graph.add_node(node_id)
 
@@ -73,13 +67,9 @@ async def ego_graph(
     ego: nx.DiGraph = nx.ego_graph(graph, node_id, radius=hops, undirected=True)
     ego_node_ids = set(ego.nodes())
 
-    node_result = await session.execute(
-        select(GraphNode).where(
-            GraphNode.repository_id == repo_id,
-            GraphNode.node_id.in_(list(ego_node_ids)),
-        )
+    node_rows = list(
+        (await get_graph_nodes_by_ids(session, repo_id, list(ego_node_ids))).values()
     )
-    node_rows = node_result.scalars().all()
 
     ego_edge_responses = [
         edge_response(e)
@@ -122,20 +112,13 @@ async def entry_points_graph(
     except ImportError:
         raise HTTPException(status_code=501, detail="networkx not available") from None
 
-    edge_result = await session.execute(select(GraphEdge).where(GraphEdge.repository_id == repo_id))
-    edges = edge_result.scalars().all()
+    edges = await list_graph_edges(session, repo_id)
 
     graph: nx.DiGraph = nx.DiGraph()
     for e in edges:
         graph.add_edge(e.source_node_id, e.target_node_id)
 
-    ep_result = await session.execute(
-        select(GraphNode).where(
-            GraphNode.repository_id == repo_id,
-            GraphNode.is_entry_point == True,  # noqa: E712
-        )
-    )
-    entry_nodes = ep_result.scalars().all()
+    entry_nodes = [n for n in await list_graph_nodes(session, repo_id) if n.is_entry_point]
 
     reachable: set[str] = set()
     for ep in entry_nodes:
@@ -147,13 +130,7 @@ async def entry_points_graph(
     if not reachable:
         return GraphExportResponse(nodes=[], links=[])
 
-    node_result = await session.execute(
-        select(GraphNode).where(
-            GraphNode.repository_id == repo_id,
-            GraphNode.node_id.in_(list(reachable)),
-        )
-    )
-    nodes = node_result.scalars().all()
+    nodes = list((await get_graph_nodes_by_ids(session, repo_id, list(reachable))).values())
 
     signals = await collect_node_signals(session, repo_id, list(reachable))
 
@@ -199,13 +176,9 @@ async def dead_code_graph(
     dead_paths = {f.file_path for f in findings}
     finding_map: dict[str, DeadCodeFinding] = {f.file_path: f for f in findings}
 
-    node_result = await session.execute(
-        select(GraphNode).where(
-            GraphNode.repository_id == repo_id,
-            GraphNode.node_id.in_(list(dead_paths)),
-        )
+    all_candidates = list(
+        (await get_graph_nodes_by_ids(session, repo_id, list(dead_paths))).values()
     )
-    all_candidates = node_result.scalars().all()
 
     # Filter out false positives:
     # - Entry points and test files are never truly dead
@@ -234,19 +207,14 @@ async def dead_code_graph(
     if not dead_node_ids:
         return DeadCodeGraphResponse(nodes=[], links=[])
 
-    out_edge_result = await session.execute(
-        select(GraphEdge).where(
-            GraphEdge.repository_id == repo_id,
-            GraphEdge.source_node_id.in_(list(dead_node_ids)),
-        )
-    )
-    in_edge_result = await session.execute(
-        select(GraphEdge).where(
-            GraphEdge.repository_id == repo_id,
-            GraphEdge.target_node_id.in_(list(dead_node_ids)),
-        )
-    )
-    all_edges = list(out_edge_result.scalars().all()) + list(in_edge_result.scalars().all())
+    repo_edges = await list_graph_edges(session, repo_id)
+    dead_id_list = list(dead_node_ids)
+    dead_set = set(dead_id_list)
+    all_edges = [
+        e
+        for e in repo_edges
+        if e.source_node_id in dead_set or e.target_node_id in dead_set
+    ]
 
     neighbor_ids: set[str] = set()
     for e in all_edges:
@@ -255,13 +223,9 @@ async def dead_code_graph(
     neighbor_ids -= dead_node_ids
 
     if neighbor_ids:
-        nbr_result = await session.execute(
-            select(GraphNode).where(
-                GraphNode.repository_id == repo_id,
-                GraphNode.node_id.in_(list(neighbor_ids)),
-            )
+        neighbor_nodes = list(
+            (await get_graph_nodes_by_ids(session, repo_id, list(neighbor_ids))).values()
         )
-        neighbor_nodes = nbr_result.scalars().all()
     else:
         neighbor_nodes = []
 
@@ -327,32 +291,20 @@ async def hot_files_graph(
         for gm in hot_files
     }
 
-    node_result = await session.execute(
-        select(GraphNode).where(
-            GraphNode.repository_id == repo_id,
-            GraphNode.node_id.in_(list(hot_paths)),
-        )
-    )
-    hot_nodes = node_result.scalars().all()
+    hot_nodes = list((await get_graph_nodes_by_ids(session, repo_id, list(hot_paths))).values())
     hot_node_ids = {n.node_id for n in hot_nodes}
 
-    out_edge_result = await session.execute(
-        select(GraphEdge).where(
-            GraphEdge.repository_id == repo_id,
-            GraphEdge.source_node_id.in_(list(hot_node_ids)),
-        )
-    )
-    out_edges = out_edge_result.scalars().all()
+    out_edges = [
+        e
+        for e in await list_graph_edges(session, repo_id)
+        if e.source_node_id in hot_node_ids
+    ]
 
     neighbor_ids = {e.target_node_id for e in out_edges} - hot_node_ids
     if neighbor_ids:
-        nbr_result = await session.execute(
-            select(GraphNode).where(
-                GraphNode.repository_id == repo_id,
-                GraphNode.node_id.in_(list(neighbor_ids)),
-            )
+        neighbor_nodes = list(
+            (await get_graph_nodes_by_ids(session, repo_id, list(neighbor_ids))).values()
         )
-        neighbor_nodes = nbr_result.scalars().all()
     else:
         neighbor_nodes = []
 

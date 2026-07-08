@@ -12,10 +12,10 @@ from __future__ import annotations
 
 import json
 
-from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.persistence import crud
+from repowise.core.persistence.crud.graph import list_graph_edges
 from repowise.core.persistence.models import GraphEdge, GraphNode
 from repowise.server.mcp_server._graph_utils import community_cohesion, community_label
 from repowise.server.schemas import (
@@ -137,9 +137,9 @@ async def build_architecture_graph(
     kept_communities = {a.community_id for a in arch_nodes}
 
     # Collapse cross-community edges
-    edge_result = await session.execute(select(GraphEdge).where(GraphEdge.repository_id == repo_id))
+    edges = await list_graph_edges(session, repo_id)
     edge_counts: dict[tuple[int, int], int] = {}
-    for e in edge_result.scalars():
+    for e in edges:
         src_c = node_to_community.get(e.source_node_id)
         tgt_c = node_to_community.get(e.target_node_id)
         if src_c is None or tgt_c is None or src_c == tgt_c:
@@ -187,21 +187,11 @@ async def build_community_slice(
     # as-is for correctness — the SQL only bounds the rows fetched (a
     # superset-or-equal of what the Python filter keeps).
     member_id_list = list(member_ids)
+    all_edges = await list_graph_edges(session, repo_id)
     edge_rows: dict[str, GraphEdge] = {}
-    for start in range(0, len(member_id_list), _SLICE_IN_CHUNK):
-        chunk = member_id_list[start : start + _SLICE_IN_CHUNK]
-        chunk_result = await session.execute(
-            select(GraphEdge).where(
-                GraphEdge.repository_id == repo_id,
-                or_(
-                    GraphEdge.source_node_id.in_(chunk),
-                    GraphEdge.target_node_id.in_(chunk),
-                ),
-            )
-        )
-        # Dedup across chunks: an edge whose endpoints fall in different chunks
-        # matches twice. The PK keeps each edge once.
-        for e in chunk_result.scalars():
+    member_set = set(member_id_list)
+    for e in all_edges:
+        if e.source_node_id in member_set or e.target_node_id in member_set:
             edge_rows[e.id] = e
 
     kept_edges: list[GraphEdge] = []
@@ -227,13 +217,9 @@ async def build_community_slice(
     # Resolve boundary stub rows (minimal: just need a node row to render).
     boundary_nodes: list[GraphNode] = []
     if boundary_ids:
-        stub_result = await session.execute(
-            select(GraphNode).where(
-                GraphNode.repository_id == repo_id,
-                GraphNode.node_id.in_(boundary_ids),
-            )
+        boundary_nodes = list(
+            (await crud.get_graph_nodes_by_ids(session, repo_id, list(boundary_ids))).values()
         )
-        boundary_nodes = list(stub_result.scalars().all())
     resolved_boundary = {n.node_id for n in boundary_nodes}
 
     # Drop edges whose outside endpoint has no resolvable node (orphan ref).

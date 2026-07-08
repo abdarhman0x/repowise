@@ -272,6 +272,11 @@ The `.repowise/.env` file is gitignored automatically.
 | `REPOWISE_PROVIDER` | Override provider (skips auto-detection) |
 | `REPOWISE_EMBEDDER` | Embedder: `gemini`, `openai`, or `mock` |
 | `REPOWISE_DB_URL` | Use PostgreSQL instead of SQLite (e.g. `postgresql+asyncpg://...`) |
+| `REPOWISE_GRAPH_BACKEND` | Graph persistence backend: `sql` (default) or `neo4j` |
+| `REPOWISE_NEO4J_URI` | Neo4j Bolt URI when `REPOWISE_GRAPH_BACKEND=neo4j` (default `bolt://localhost:7687`) |
+| `REPOWISE_NEO4J_USER` | Neo4j username (default `neo4j`) |
+| `REPOWISE_NEO4J_PASSWORD` | Neo4j password |
+| `REPOWISE_NEO4J_DATABASE` | Neo4j database name (default `neo4j`) |
 | `REPOWISE_HOST` | API server host (default: `127.0.0.1`) |
 | `REPOWISE_PORT` | API server port (default: `7337`) |
 | `REPOWISE_MCP_PORT` | MCP SSE server port (default: `7338`) |

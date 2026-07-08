@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from repowise.core.persistence.models import GraphEdge, GraphNode
+from repowise.core.persistence.crud.graph import list_graph_edges, list_graph_nodes
 from repowise.server.deps import get_db_session
 from repowise.server.routers.graph._common import with_repo
 
@@ -26,11 +25,8 @@ async def dependency_path(
     When no direct path exists, returns visual context with nearest common
     ancestors, shared neighbors, and bridge suggestions.
     """
-    edge_result = await session.execute(select(GraphEdge).where(GraphEdge.repository_id == repo_id))
-    edges = edge_result.scalars().all()
-
-    node_result = await session.execute(select(GraphNode).where(GraphNode.repository_id == repo_id))
-    nodes = node_result.scalars().all()
+    edges = await list_graph_edges(session, repo_id)
+    nodes = await list_graph_nodes(session, repo_id)
 
     try:
         import networkx as nx

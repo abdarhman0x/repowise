@@ -385,6 +385,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         with suppress(Exception):
             await ws_engine.dispose()
     await engine.dispose()
+    from repowise.core.persistence.graph_database import close_graph_engine
+
+    await close_graph_engine()
     logger.info("repowise_server_stopped")
 
 

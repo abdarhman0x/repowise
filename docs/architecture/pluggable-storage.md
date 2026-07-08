@@ -127,6 +127,19 @@ pagerank / betweenness / community membership however they like — the
 in-tree default uses NetworkX, but a hosted graph database can return
 its native metric outputs.
 
+### Persisted graph records (SQL or Neo4j)
+
+Graph-domain CRUD (`batch_upsert_graph_nodes`, knowledge-graph metadata, etc.)
+routes through the public :mod:`repowise.core.persistence.crud` functions and
+:func:`repowise.core.persistence.graph_dispatch.dispatch_graph`, which delegates
+to ``_sql_*`` helpers (default) or ``_neo4j_*`` helpers when
+``REPOWISE_GRAPH_BACKEND=neo4j``. The default backend is SQL (`graph_nodes`,
+`graph_edges`, `knowledge_graph_*` tables). Set `REPOWISE_GRAPH_BACKEND=neo4j`
+(and install `pip install 'repowise[neo4j]'`) to store the same graph-domain
+CRUD in Neo4j instead. Call :func:`repowise.core.persistence.graph_database.close_graph_engine`
+on shutdown to close the shared Neo4j driver. Non-graph data (pages, decisions,
+vector search) stays in the SQL database either way.
+
 ---
 
 ## Writing a `JobStore`

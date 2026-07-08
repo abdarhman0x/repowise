@@ -23,7 +23,9 @@ from collections.abc import Iterable
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from repowise.core.persistence import ExternalSystem, GraphNode
+from repowise.core.persistence import ExternalSystem
+from repowise.core.persistence.crud.graph import list_graph_nodes
+from repowise.core.persistence.models import GraphNode
 
 from .models import Container
 
@@ -130,18 +132,9 @@ async def _container_roots_from_manifests(
     return roots
 
 
-async def _file_nodes(session: AsyncSession, repository_id: str) -> list[GraphNode]:
-    result = await session.execute(
-        select(GraphNode).where(
-            GraphNode.repository_id == repository_id,
-            GraphNode.node_type == "file",
-            # ``external:*`` nodes are unresolved-import / dependency targets,
-            # not real source files — they must not become containers or inflate
-            # file counts. Real external deps surface via the ext: mechanism.
-            ~GraphNode.node_id.like("external:%"),
-        )
-    )
-    return list(result.scalars())
+async def _file_nodes(session: AsyncSession, repository_id: str) -> list:
+    nodes = await list_graph_nodes(session, repository_id, node_type="file")
+    return [n for n in nodes if not n.node_id.startswith("external:")]
 
 
 def _manifest_roots(paths: Iterable[str]) -> set[str]:

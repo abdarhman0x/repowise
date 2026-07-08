@@ -69,6 +69,23 @@ PROVIDER_CATALOG: list[dict[str, Any]] = [
         "requires_key": True,
     },
     {
+        "id": "bedrock",
+        "name": "Amazon Bedrock",
+        "default_model": "anthropic.claude-sonnet-4-6",
+        # Fallback catalog when list_foundation_models is unavailable.
+        # Live discovery replaces this list when AWS credentials work.
+        "models": [
+            "anthropic.claude-sonnet-4-6",
+            "anthropic.claude-opus-4-6",
+            "anthropic.claude-haiku-4-5-20251001",
+            "amazon.nova-lite-v1:0",
+            "amazon.nova-pro-v1:0",
+        ],
+        "env_keys": [],
+        # Auth is the AWS credential chain, not a Bedrock API key.
+        "requires_key": False,
+    },
+    {
         "id": "ollama",
         "name": "Ollama (Local)",
         "default_model": "llama3.2",
@@ -194,6 +211,85 @@ def _get_key_for_provider(provider_id: str, repo_env: dict[str, str] | None = No
     return keys.get(provider_id)
 
 
+def _env_lookup(name: str, repo_env: dict[str, str] | None = None) -> str | None:
+    """Process env first, then an optional per-repo ``.env`` dict."""
+    val = os.environ.get(name)
+    if val:
+        return val
+    if repo_env:
+        val = repo_env.get(name)
+        if val:
+            return val
+    return None
+
+
+def _bedrock_credentials_available(repo_env: dict[str, str] | None = None) -> bool:
+    """True when the AWS credential chain looks usable for Bedrock."""
+    if _env_lookup("AWS_ACCESS_KEY_ID", repo_env) and _env_lookup(
+        "AWS_SECRET_ACCESS_KEY", repo_env
+    ):
+        return True
+    if _env_lookup("AWS_PROFILE", repo_env) or _env_lookup("BEDROCK_PROFILE", repo_env):
+        return True
+    if _env_lookup("AWS_WEB_IDENTITY_TOKEN_FILE", repo_env) and _env_lookup(
+        "AWS_ROLE_ARN", repo_env
+    ):
+        return True
+    aws_dir = Path.home() / ".aws"
+    return (aws_dir / "credentials").is_file() or (aws_dir / "config").is_file()
+
+
+def _bedrock_client_kwargs(
+    repo_env: dict[str, str] | None = None,
+    repo_cfg: dict[str, Any] | None = None,
+) -> dict[str, str]:
+    """Resolve Bedrock region/profile for ``get_provider('bedrock', ...)``."""
+    kwargs: dict[str, str] = {}
+    region = (
+        _env_lookup("BEDROCK_REGION", repo_env)
+        or _env_lookup("AWS_REGION", repo_env)
+        or _env_lookup("AWS_DEFAULT_REGION", repo_env)
+    )
+    profile = _env_lookup("BEDROCK_PROFILE", repo_env) or _env_lookup("AWS_PROFILE", repo_env)
+    if repo_cfg:
+        section = repo_cfg.get("bedrock")
+        if isinstance(section, dict):
+            if not region and section.get("region"):
+                region = str(section["region"])
+            if not profile and section.get("profile"):
+                profile = str(section["profile"])
+    if region:
+        kwargs["region"] = region
+    if profile:
+        kwargs["profile"] = profile
+    return kwargs
+
+
+def _bedrock_live_models(
+    fallback: list[str],
+    *,
+    repo_env: dict[str, str] | None = None,
+    repo_cfg: dict[str, Any] | None = None,
+) -> list[str]:
+    """Prefer Bedrock ``list_foundation_models``; fall back to the catalog."""
+    if not _bedrock_credentials_available(repo_env):
+        return list(fallback)
+    try:
+        from repowise.core.providers.llm.registry import get_provider
+
+        provider = get_provider(
+            "bedrock",
+            with_rate_limiter=False,
+            **_bedrock_client_kwargs(repo_env, repo_cfg),
+        )
+        options = provider.available_model_options()
+        live = [option.model for option in options if option.model]
+        return live or list(fallback)
+    except Exception:
+        logger.debug("bedrock model discovery failed; using catalog fallback", exc_info=True)
+        return list(fallback)
+
+
 def _get_base_url_for_provider(
     provider_id: str,
     repo_env: dict[str, str] | None = None,
@@ -271,6 +367,17 @@ def _resolve_active_for_repo(
 
     # 5. Auto-detect
     for p in PROVIDER_CATALOG:
+        if p["id"] == "bedrock":
+            # Don't auto-pick Bedrock from a generic ~/.aws tree — require an
+            # explicit AWS/Bedrock env signal (keys, profile, or region).
+            if (
+                _env_lookup("AWS_ACCESS_KEY_ID", repo_env)
+                or _env_lookup("AWS_PROFILE", repo_env)
+                or _env_lookup("BEDROCK_PROFILE", repo_env)
+                or _env_lookup("BEDROCK_REGION", repo_env)
+            ):
+                return _with_default(p["id"], None)
+            continue
         if _get_key_for_provider(p["id"], repo_env) or not p["requires_key"]:
             return _with_default(p["id"], None)
 
@@ -294,8 +401,16 @@ def list_provider_status(
     providers = []
     for p in PROVIDER_CATALOG:
         has_key = bool(_get_key_for_provider(p["id"], repo_env))
-        configured = has_key or not p["requires_key"]
-        models = list(p["models"])
+        if p["id"] == "bedrock":
+            configured = _bedrock_credentials_available(repo_env)
+            models = _bedrock_live_models(
+                list(p["models"]),
+                repo_env=repo_env,
+                repo_cfg=repo_cfg,
+            )
+        else:
+            configured = has_key or not p["requires_key"]
+            models = list(p["models"])
         # Surface a configured-but-not-cataloged model (e.g. a local LiteLLM
         # alias like ``gemma4``) so the picker can display the active choice.
         if p["id"] == active_id and active_model and active_model not in models:
@@ -307,6 +422,7 @@ def list_provider_status(
                 "models": models,
                 "default_model": p["default_model"],
                 "configured": configured,
+                "requires_key": bool(p.get("requires_key", True)),
             }
         )
 
@@ -412,5 +528,7 @@ def get_chat_provider_instance(
         kwargs["api_key"] = api_key
     if base_url:
         kwargs["base_url"] = base_url
+    if provider_id == "bedrock":
+        kwargs.update(_bedrock_client_kwargs(repo_env, repo_cfg))
 
     return get_provider(provider_id, with_rate_limiter=False, **kwargs)

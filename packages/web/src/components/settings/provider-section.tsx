@@ -14,7 +14,7 @@ import {
   SelectValue,
 } from "@repowise-dev/ui/ui/select";
 
-const PROVIDERS = ["gemini", "openai", "anthropic", "deepseek", "opencode", "ollama", "litellm", "mock"] as const;
+const PROVIDERS = ["gemini", "openai", "anthropic", "deepseek", "bedrock", "opencode", "ollama", "litellm", "mock"] as const;
 const EMBEDDERS = ["mock", "gemini", "openai", "openrouter", "ollama"] as const;
 
 const MODEL_PLACEHOLDERS: Record<string, string> = {
@@ -22,6 +22,7 @@ const MODEL_PLACEHOLDERS: Record<string, string> = {
   openai: "gpt-5.4-nano",
   anthropic: "claude-sonnet-4-6",
   deepseek: "deepseek-v4-flash",
+  bedrock: "anthropic.claude-sonnet-4-6",
   opencode: "opencode/default",
   ollama: "llama3.2",
   litellm: "groq/llama-3.1-70b-versatile",
@@ -34,6 +35,10 @@ const PROVIDER_ENV_VARS: Record<string, { vars: string[]; installHint: string }>
   anthropic: { vars: ["ANTHROPIC_API_KEY"], installHint: "pip install anthropic" },
   ollama: { vars: ["OLLAMA_BASE_URL"], installHint: "https://ollama.ai" },
   deepseek: { vars: ["DEEPSEEK_API_KEY"], installHint: "pip install openai" },
+  bedrock: {
+    vars: ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_REGION / BEDROCK_REGION"],
+    installHint: "pip install boto3",
+  },
   litellm: { vars: ["LITELLM_*"], installHint: "pip install litellm" },
   opencode: { vars: [], installHint: "curl -fsSL https://opencode.ai/install | bash" },
   mock: { vars: [], installHint: "No key needed" },

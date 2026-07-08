@@ -27,6 +27,8 @@ export interface ProviderInfo {
   models: string[];
   default_model: string;
   configured: boolean;
+  /** False for providers that auth without an API-key form (Ollama, Bedrock). */
+  requires_key?: boolean;
 }
 
 export interface ProvidersResponse {

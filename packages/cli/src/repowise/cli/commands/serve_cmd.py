@@ -209,26 +209,44 @@ def _save_global_embedder(embedder: str, api_key: str) -> None:
         pass  # Non-fatal — user just gets prompted again next time.
 
 
-def _load_local_provider_config() -> None:
+def _load_local_provider_config(serve_root: Path | None = None) -> None:
     """Load ``.repowise/.env`` and seed the chat provider from ``config.yaml``.
 
     The API server runs in-process here, so env vars set now are inherited by
     the provider-resolution code. ``load_dotenv`` never overwrites an existing
     var, and we only set ``REPOWISE_PROVIDER``/``REPOWISE_MODEL`` when unset, so
     explicit environment configuration always wins.
+
+    *serve_root* is the workspace or repo root being served. For workspaces,
+    prefer the primary repo's ``.repowise`` config when present.
     """
     from repowise.cli.helpers import load_config
     from repowise.cli.ui import load_dotenv
+    from repowise.core.workspace.config import WorkspaceConfig, find_workspace_root
 
-    cwd = Path.cwd()
-    if not (cwd / ".repowise").exists():
+    root = (serve_root or Path.cwd()).resolve()
+    config_cwd = root
+
+    ws_root = find_workspace_root(root)
+    if ws_root is not None:
+        try:
+            ws_cfg = WorkspaceConfig.load(ws_root)
+            primary = ws_cfg.get_primary()
+            if primary is not None:
+                primary_path = (ws_root / primary.path).resolve()
+                if (primary_path / ".repowise").exists():
+                    config_cwd = primary_path
+        except Exception:
+            pass
+
+    if not (config_cwd / ".repowise").exists():
         return
 
     # 1) API keys (OPENAI_API_KEY, ANTHROPIC_API_KEY, …) from .repowise/.env
-    load_dotenv(cwd)
+    load_dotenv(config_cwd)
 
     # 2) Provider/model from .repowise/config.yaml → env vars the server reads
-    cfg = load_config(cwd)
+    cfg = load_config(config_cwd)
     provider = cfg.get("provider")
     if provider and not os.environ.get("REPOWISE_PROVIDER"):
         os.environ["REPOWISE_PROVIDER"] = str(provider)
@@ -530,7 +548,22 @@ def _start_frontend(
     return None
 
 
+def _resolve_serve_root(path: str | None) -> Path:
+    """Resolve the directory whose indexed data ``serve`` should attach to.
+
+    Prefers an explicit *path* argument, otherwise cwd. Walks up for a
+    ``.repowise-workspace.yaml`` so ``repowise serve backend/`` from inside a
+    workspace still attaches the whole workspace.
+    """
+    from repowise.cli.helpers import find_workspace_root, resolve_repo_path
+
+    start = resolve_repo_path(path)
+    ws_root = find_workspace_root(start)
+    return ws_root if ws_root is not None else start
+
+
 @click.command("serve")
+@click.argument("path", required=False, type=click.Path(exists=True))
 @click.option("--port", default=7337, type=int, help="API server port.", envvar="REPOWISE_PORT")
 @click.option("--host", default="127.0.0.1", help="Host to bind to.")
 @click.option("--workers", default=1, type=int, help="Number of uvicorn workers.")
@@ -542,12 +575,22 @@ def _start_frontend(
     help="Force re-download of the web UI tarball, ignoring any cache.",
 )
 def serve_command(
-    port: int, host: str, workers: int, ui_port: int, no_ui: bool, refresh_ui: bool
+    path: str | None,
+    port: int,
+    host: str,
+    workers: int,
+    ui_port: int,
+    no_ui: bool,
+    refresh_ui: bool,
 ) -> None:
     """Start the repowise server with the web UI.
 
     Starts the API backend and automatically launches the web frontend.
     The web UI is downloaded and cached on first run (~50 MB, one-time).
+
+    Optional PATH is a repo or workspace root to serve (default: cwd). Use this
+    when your shell is in a different checkout than the indexed project, e.g.
+    ``repowise serve /path/to/Codefly``.
 
     Use --no-ui to start only the API server.
     """
@@ -569,21 +612,28 @@ def serve_command(
         except Exception:
             pass
 
+    serve_root = _resolve_serve_root(path)
+    os.environ["REPOWISE_SERVE_ROOT"] = str(serve_root)
+    if path is not None or serve_root != Path.cwd().resolve():
+        console.print(f"[dim]Serving indexed data from: {serve_root}[/dim]")
+
     # Load the local .repowise/.env (API keys written by `repowise init`) and
     # seed the chat/search provider + embedder from .repowise/config.yaml. This
     # runs before _setup_embedder so a configured embedder/key is detected
     # instead of re-prompting, and so the in-process API server starts with a
     # working provider (otherwise chat fails even though `init` saved a key).
-    # Existing env vars always take precedence.
-    _load_local_provider_config()
+    # Existing env vars always take precedence. Prefer the primary workspace
+    # repo's config when serving a multi-repo workspace.
+    _load_local_provider_config(serve_root)
 
     _setup_embedder()
 
     # Auto-detect local .repowise/ directory if REPOWISE_DB_URL is not set.
     # repowise init writes to <repo>/.repowise/wiki.db, so honour it when
-    # the user runs `repowise serve` from the same directory.
+    # the user runs `repowise serve` from the same directory. For workspaces,
+    # lifespan prefers the primary repo DB via REPOWISE_SERVE_ROOT.
     if not os.environ.get("REPOWISE_DB_URL"):
-        local_repowise = Path.cwd() / ".repowise"
+        local_repowise = serve_root / ".repowise"
         if local_repowise.exists():
             local_db = local_repowise / "wiki.db"
             os.environ["REPOWISE_DB_URL"] = f"sqlite+aiosqlite:///{local_db.as_posix()}"
@@ -678,7 +728,17 @@ def serve_command(
 
     console.print(f"[green]API server starting on http://{host}:{port}[/green]")
 
-    lock_path = _serve_lock_path()
+    lock_path = _serve_lock_path(serve_root)
+    if lock_path is None:
+        # Workspace roots may only have the yaml until data dir is created.
+        try:
+            from repowise.core.workspace.config import ensure_workspace_data_dir
+
+            if (serve_root / ".repowise-workspace.yaml").is_file():
+                ensure_workspace_data_dir(serve_root)
+                lock_path = _serve_lock_path(serve_root)
+        except Exception:
+            pass
     if lock_path:
         _write_serve_lock(
             lock_path,

@@ -138,9 +138,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     db_url = resolve_db_url()
     if not os.environ.get("REPOWISE_DB_URL") and not os.environ.get("REPOWISE_DATABASE_URL"):
         try:
+            from pathlib import Path as _Path
+
             from repowise.core.workspace.config import WorkspaceConfig, find_workspace_root
 
-            _ws_root = find_workspace_root()
+            _serve_root = os.environ.get("REPOWISE_SERVE_ROOT")
+            _start = _Path(_serve_root).resolve() if _serve_root else None
+            _ws_root = find_workspace_root(_start)
             if _ws_root is not None:
                 _ws_cfg = WorkspaceConfig.load(_ws_root)
                 _primary = _ws_cfg.get_primary()
@@ -149,6 +153,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 if _primary_db.exists():
                     db_url = f"sqlite+aiosqlite:///{_primary_db.as_posix()}"
                     logger.info("workspace_primary_db", extra={"db": str(_primary_db)})
+            elif _start is not None:
+                # Explicit serve path that is a single indexed repo (no workspace).
+                _local_db = (_start / ".repowise" / "wiki.db").resolve()
+                if _local_db.exists():
+                    db_url = f"sqlite+aiosqlite:///{_local_db.as_posix()}"
+                    logger.info("serve_root_db", extra={"db": str(_local_db)})
         except Exception:
             pass  # Fall back to default
 
@@ -209,19 +219,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     scheduler.start()
     app.state.scheduler = scheduler
 
-    # Initialize chat tool state (bridges FastAPI state to MCP tool globals)
-    from repowise.server.chat_tools import init_tool_state
-
-    init_tool_state(
-        session_factory=session_factory,
-        fts=fts,
-        vector_store=vector_store,
-    )
-
-    # Workspace detection — mirrors MCP _server.py:_detect_workspace()
+    # Workspace detection — mirrors MCP _server.py:_detect_workspace().
+    # Chat tools are initialized *after* this block so workspace mode can
+    # wire RepoRegistry into MCP globals (otherwise chat resolves ``repo``
+    # against a single SQL session and fails on aliases / paths).
     app.state.workspace_config = None
     app.state.workspace_root = None
     app.state.cross_repo_enricher = None
+    app.state.repo_registry = None
     app.state.workspace_sessions = {}  # repo_id → session_factory
     app.state.workspace_engines = []  # engines to dispose on shutdown
     # Per-repo FTS instances keyed by repo_id, used by the search router
@@ -232,6 +237,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Populated lazily by the search router on first use, then cached.
     app.state.workspace_vector_stores = {}  # repo_id → VectorStore
 
+    chat_registry = None
+    chat_workspace_root: str | None = None
+    chat_repo_path: str | None = None
+    chat_session_factory = session_factory
+    chat_fts = fts
+    chat_vector_store = vector_store
+    chat_decision_store = None
+
     try:
         from pathlib import Path as _Path
 
@@ -241,11 +254,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             find_workspace_root,
         )
 
-        ws_root = find_workspace_root()
+        # Prefer an explicit start path (serve PATH / REPOWISE_SERVE_ROOT) so
+        # ``repowise serve /path/to/Codefly`` works from any cwd.
+        _serve_root = os.environ.get("REPOWISE_SERVE_ROOT")
+        _start = _Path(_serve_root).resolve() if _serve_root else None
+        ws_root = find_workspace_root(_start)
         if ws_root is not None:
             ws_config = WorkspaceConfig.load(ws_root)
             app.state.workspace_config = ws_config
             app.state.workspace_root = str(ws_root)
+            chat_workspace_root = str(ws_root)
 
             # Create per-repo DB engines so all workspace repos are accessible
             # via the same REST API (sidebar, repo-specific pages, etc.)
@@ -319,6 +337,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             from repowise.core.workspace.breaking_change import BREAKING_CHANGES_FILENAME
             from repowise.core.workspace.conformance import CONFORMANCE_FILENAME
             from repowise.core.workspace.contracts import CONTRACTS_FILENAME
+            from repowise.core.workspace.registry import RepoRegistry
             from repowise.core.workspace.system_graph import SYSTEM_GRAPH_FILENAME
             from repowise.server.mcp_server._enrichment import CrossRepoEnricher
 
@@ -346,8 +365,42 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 )
             else:
                 logger.info("repowise_workspace_detected", extra={"repos": len(ws_config.repos)})
+
+            # RepoRegistry powers chat/MCP ``repo`` alias + path resolution.
+            registry = RepoRegistry(
+                workspace_root=ws_root,
+                ws_config=ws_config,
+                embedder_factory=_build_embedder,
+            )
+            default_ctx = await registry.get_default()
+            app.state.repo_registry = registry
+            chat_registry = registry
+            chat_session_factory = default_ctx.session_factory
+            chat_fts = default_ctx.fts
+            chat_vector_store = default_ctx.vector_store
+            chat_decision_store = default_ctx.decision_store
+            primary = ws_config.get_primary()
+            if primary is not None:
+                chat_repo_path = str((_Path(ws_root) / primary.path).resolve())
+            else:
+                chat_repo_path = str(ws_root)
     except Exception:
         logger.debug("Workspace detection skipped", exc_info=True)
+
+    # Initialize chat tool state (bridges FastAPI state to MCP tool globals).
+    # Must run after workspace detection so registry/enricher are visible.
+    from repowise.server.chat_tools import init_tool_state
+
+    init_tool_state(
+        session_factory=chat_session_factory,
+        fts=chat_fts,
+        vector_store=chat_vector_store,
+        decision_store=chat_decision_store,
+        repo_path=chat_repo_path,
+        registry=chat_registry,
+        workspace_root=chat_workspace_root,
+        cross_repo_enricher=getattr(app.state, "cross_repo_enricher", None),
+    )
 
     # Re-register per-repo databases for repos added via the API (their data
     # lives in <repo>/.repowise/wiki.db; the primary DB only holds a registry
@@ -373,6 +426,21 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Shutdown
     scheduler.shutdown(wait=False)
     await vector_store.close()
+    registry = getattr(app.state, "repo_registry", None)
+    if registry is not None:
+        with suppress(Exception):
+            await registry.close()
+        app.state.repo_registry = None
+    # Drop chat/MCP workspace globals so a subsequent lifespan (tests) does
+    # not see a stale closed registry.
+    try:
+        import repowise.server.mcp_server as mcp_mod
+
+        mcp_mod._registry = None
+        mcp_mod._workspace_root = None
+        mcp_mod._cross_repo_enricher = None
+    except Exception:
+        logger.debug("chat_tool_state_clear_failed", exc_info=True)
     # Close cached per-repo vector stores (LanceDB connections).
     try:
         from repowise.server.search_helpers import close_workspace_vector_stores

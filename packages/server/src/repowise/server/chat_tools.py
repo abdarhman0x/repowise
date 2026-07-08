@@ -30,6 +30,7 @@ class ToolDef:
 # ---------------------------------------------------------------------------
 
 _TOOL_SCHEMAS: list[dict[str, Any]] = [
+    # Docs for chat callers: workspace aliases + paths, not invented names.
     {
         "name": "get_overview",
         "description": "Get a high-level overview of the repository: architecture, key modules, entry points.",
@@ -38,7 +39,11 @@ _TOOL_SCHEMAS: list[dict[str, Any]] = [
             "properties": {
                 "repo": {
                     "type": "string",
-                    "description": "Repository path, name, or ID. Omit if only one repo.",
+                    "description": (
+                        "Workspace repo alias (e.g. backend), absolute path to that "
+                        "repo, or omit for the default/primary repo. Do not invent "
+                        "aliases that are not in list_repos."
+                    ),
                 },
             },
             "required": [],
@@ -68,7 +73,12 @@ _TOOL_SCHEMAS: list[dict[str, Any]] = [
                     },
                     "description": "Data blocks to include. Default: docs + freshness.",
                 },
-                "repo": {"type": "string", "description": "Repository identifier."},
+                "repo": {
+                    "type": "string",
+                    "description": (
+                        "Workspace repo alias (e.g. backend) or absolute path; omit for default."
+                    ),
+                },
             },
             "required": ["targets"],
         },
@@ -85,7 +95,12 @@ _TOOL_SCHEMAS: list[dict[str, Any]] = [
                     "items": {"type": "string"},
                     "description": "File paths to assess risk for.",
                 },
-                "repo": {"type": "string", "description": "Repository identifier."},
+                "repo": {
+                    "type": "string",
+                    "description": (
+                        "Workspace repo alias (e.g. backend) or absolute path; omit for default."
+                    ),
+                },
             },
             "required": ["targets"],
         },
@@ -106,7 +121,12 @@ _TOOL_SCHEMAS: list[dict[str, Any]] = [
                     "items": {"type": "string"},
                     "description": "File paths to anchor the search. Decisions governing these files are prioritized.",
                 },
-                "repo": {"type": "string", "description": "Repository identifier."},
+                "repo": {
+                    "type": "string",
+                    "description": (
+                        "Workspace repo alias (e.g. backend) or absolute path; omit for default."
+                    ),
+                },
             },
             "required": [],
         },
@@ -128,7 +148,12 @@ _TOOL_SCHEMAS: list[dict[str, Any]] = [
                     "type": "string",
                     "description": "Filter by page type (e.g., file_page, module_page).",
                 },
-                "repo": {"type": "string", "description": "Repository identifier."},
+                "repo": {
+                    "type": "string",
+                    "description": (
+                        "Workspace repo alias (e.g. backend) or absolute path; omit for default."
+                    ),
+                },
             },
             "required": ["query"],
         },
@@ -140,7 +165,12 @@ _TOOL_SCHEMAS: list[dict[str, Any]] = [
         "parameters": {
             "type": "object",
             "properties": {
-                "repo": {"type": "string", "description": "Repository identifier."},
+                "repo": {
+                    "type": "string",
+                    "description": (
+                        "Workspace repo alias (e.g. backend) or absolute path; omit for default."
+                    ),
+                },
                 "kind": {
                     "type": "string",
                     "description": "Filter: unreachable_file, unused_export, unused_internal, zombie_package.",
@@ -289,11 +319,19 @@ def init_tool_state(
     vector_store: Any,
     decision_store: Any | None = None,
     repo_path: str | None = None,
+    *,
+    registry: Any | None = None,
+    workspace_root: str | None = None,
+    cross_repo_enricher: Any | None = None,
 ) -> None:
     """Bridge FastAPI app state to the MCP server module globals.
 
     Must be called during app lifespan startup so that direct tool calls
     from the chat router use the same DB session factory and stores.
+
+    When *registry* is set (workspace mode), chat tools resolve ``repo``
+    aliases the same way the MCP server does — without this, chat falls
+    through to single-repo SQL lookup and fails on workspace aliases/paths.
     """
     import repowise.server.mcp_server as mcp_mod
 
@@ -304,4 +342,10 @@ def init_tool_state(
         mcp_mod._decision_store = decision_store
     if repo_path is not None:
         mcp_mod._repo_path = repo_path
-    logger.info("Chat tool state initialized")
+    mcp_mod._registry = registry
+    mcp_mod._workspace_root = workspace_root
+    mcp_mod._cross_repo_enricher = cross_repo_enricher
+    logger.info(
+        "Chat tool state initialized%s",
+        f" (workspace, {len(registry.get_all_aliases())} repos)" if registry is not None else "",
+    )

@@ -208,6 +208,21 @@ export OLLAMA_BASE_URL="http://localhost:11434"
 repowise init --provider ollama --model llama3.2
 ```
 
+### Amazon Bedrock
+
+Uses the standard AWS credential chain (env vars, shared credentials / SSO,
+or an IAM role). Enable the model in the Bedrock console for your region.
+
+```bash
+export AWS_ACCESS_KEY_ID="..."
+export AWS_SECRET_ACCESS_KEY="..."
+export BEDROCK_REGION="us-east-1"   # or AWS_REGION
+repowise init --provider bedrock --model anthropic.claude-sonnet-4-6
+```
+
+Cross-region inference profiles use a region prefix, e.g.
+`us.anthropic.claude-sonnet-4-6`.
+
 ### LiteLLM (100+ providers)
 
 ```bash

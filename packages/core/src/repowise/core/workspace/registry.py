@@ -94,6 +94,11 @@ class RepoRegistry:
     def resolve_repo_param(self, repo: str | None) -> str | list[str]:
         """Resolve the ``repo`` tool parameter.
 
+        Accepts a workspace alias, an absolute/relative filesystem path to a
+        configured repo (or a file inside one), or the repo directory basename.
+        Agents commonly pass paths from the user's working tree instead of
+        aliases; map those back to the configured alias before loading.
+
         Returns:
             A single alias (str) or list of aliases (for ``"all"``).
 
@@ -104,11 +109,49 @@ class RepoRegistry:
             return self.get_default_alias()
         if repo == "all":
             return self.get_all_aliases()
-        # Validate alias exists
-        if self._ws_config.get_repo(repo) is None:
-            available = self.get_all_aliases()
-            raise ValueError(f"Unknown repo '{repo}'. Available: {available}")
-        return repo
+        if self._ws_config.get_repo(repo) is not None:
+            return repo
+
+        # Path or basename → configured alias (chat/MCP agents often pass these).
+        resolved_alias = self._alias_from_path_or_name(repo)
+        if resolved_alias is not None:
+            return resolved_alias
+
+        available = self.get_all_aliases()
+        raise ValueError(f"Unknown repo '{repo}'. Available: {available}")
+
+    def _alias_from_path_or_name(self, repo: str) -> str | None:
+        """Map a filesystem path or directory basename to a workspace alias."""
+        from pathlib import Path as _Path
+
+        try:
+            candidate = _Path(repo).expanduser()
+            if not candidate.is_absolute():
+                candidate = (self._workspace_root / candidate).resolve()
+            else:
+                candidate = candidate.resolve()
+        except OSError:
+            candidate = None
+
+        if candidate is not None:
+            for entry in self._ws_config.repos:
+                entry_abs = (self._workspace_root / entry.path).resolve()
+                try:
+                    candidate.relative_to(entry_abs)
+                    return entry.alias
+                except ValueError:
+                    continue
+
+        # Bare directory name matching an alias or the last path segment of
+        # a repo entry (e.g. "backend" when alias differs, or accidental
+        # synonyms like the folder name alone).
+        bare = repo.rstrip("/").rsplit("/", 1)[-1]
+        if bare and self._ws_config.get_repo(bare) is not None:
+            return bare
+        for entry in self._ws_config.repos:
+            if _Path(entry.path).name == bare:
+                return entry.alias
+        return None
 
     async def get(self, alias: str) -> RepoContext:
         """Get the ``RepoContext`` for *alias*, loading lazily if needed."""

@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from repowise.core.persistence.models import GraphEdge, GraphNode
+from repowise.core.persistence.crud.graph import list_graph_edges, list_graph_nodes, search_graph_nodes
 from repowise.server.deps import get_db_session
-from repowise.server.routers.graph._common import _escape_like, with_repo
+from repowise.server.routers.graph._common import with_repo
 from repowise.server.schemas import GraphExportResponse, NodeSearchResult
 from repowise.server.services.graph_views import edge_response
 from repowise.server.services.node_signals import (
@@ -34,16 +33,7 @@ async def search_nodes(
     _repo: object = Depends(with_repo),
 ) -> list[NodeSearchResult]:
     """Full-text search over node_id values."""
-    result = await session.execute(
-        select(GraphNode)
-        .where(
-            GraphNode.repository_id == repo_id,
-            GraphNode.node_id.ilike(f"%{_escape_like(q)}%"),
-        )
-        .order_by(GraphNode.symbol_count.desc(), GraphNode.pagerank.desc())
-        .limit(limit)
-    )
-    nodes = result.scalars().all()
+    nodes = await search_graph_nodes(session, repo_id, q, limit=limit)
     return [
         NodeSearchResult(node_id=n.node_id, language=n.language, symbol_count=n.symbol_count)
         for n in nodes
@@ -67,19 +57,17 @@ async def export_graph(
     Large repos are capped to top-N nodes by PageRank with ``truncated=True``;
     clients should surface a banner and let the user request unrestricted load.
     """
-    node_result = await session.execute(
-        select(GraphNode)
-        .where(GraphNode.repository_id == repo_id)
-        .order_by(GraphNode.pagerank.desc())
+    all_nodes = sorted(
+        await list_graph_nodes(session, repo_id),
+        key=lambda n: n.pagerank,
+        reverse=True,
     )
-    all_nodes = node_result.scalars().all()
     total_node_count = len(all_nodes)
     truncated = total_node_count > limit
     nodes = all_nodes[:limit] if truncated else all_nodes
     kept_ids = {n.node_id for n in nodes}
 
-    edge_result = await session.execute(select(GraphEdge).where(GraphEdge.repository_id == repo_id))
-    edges = edge_result.scalars().all()
+    edges = await list_graph_edges(session, repo_id)
 
     signals = await collect_node_signals(session, repo_id, list(kept_ids) if truncated else None)
 

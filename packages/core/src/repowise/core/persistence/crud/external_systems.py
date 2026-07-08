@@ -11,6 +11,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..graph_dispatch import dispatch_graph
 from ..models import (
     ExternalSystem,
     GraphNode,
@@ -18,6 +19,7 @@ from ..models import (
     _new_uuid,
     _now_utc,
 )
+from ._neo4j_shared import ensure_neo4j_schema, neo4j_session
 from ._shared import _batch_upsert_keyed
 
 # ---------------------------------------------------------------------------
@@ -70,6 +72,35 @@ async def bulk_upsert_external_systems(
     return id_map
 
 
+async def _sql_link_graph_nodes_to_external_systems(
+    session: AsyncSession,
+    repository_id: str,
+    name_to_id: dict[str, int],
+) -> int:
+    if not name_to_id:
+        return 0
+    prefix = "external:"
+    result = await session.execute(
+        select(GraphNode).where(
+            GraphNode.repository_id == repository_id,
+            GraphNode.node_id.like(f"{prefix}%"),
+        )
+    )
+    updated = 0
+    for node in result.scalars():
+        suffix = node.node_id[len(prefix) :]
+        sys_id = name_to_id.get(suffix)
+        if sys_id is None and "." in suffix:
+            sys_id = name_to_id.get(suffix.split(".", 1)[0])
+        if sys_id is None and "/" in suffix:
+            sys_id = name_to_id.get(suffix.split("/", 1)[0])
+        if sys_id is not None and node.external_system_id != sys_id:
+            node.external_system_id = sys_id
+            updated += 1
+    await session.flush()
+    return updated
+
+
 async def link_graph_nodes_to_external_systems(
     session: AsyncSession,
     repository_id: str,
@@ -83,30 +114,13 @@ async def link_graph_nodes_to_external_systems(
 
     Returns the number of graph_nodes updated.
     """
-    if not name_to_id:
-        return 0
-    prefix = "external:"
-    result = await session.execute(
-        select(GraphNode).where(
-            GraphNode.repository_id == repository_id,
-            GraphNode.node_id.like(f"{prefix}%"),
-        )
+    return await dispatch_graph(
+        session,
+        _sql_link_graph_nodes_to_external_systems,
+        _neo4j_link_graph_nodes_to_external_systems,
+        repository_id,
+        name_to_id,
     )
-    updated = 0
-    for node in result.scalars():
-        suffix = node.node_id[len(prefix) :]
-        # Try the full suffix first, then the first segment (handles e.g.
-        # ``external:fastapi.responses`` → ``fastapi``).
-        sys_id = name_to_id.get(suffix)
-        if sys_id is None and "." in suffix:
-            sys_id = name_to_id.get(suffix.split(".", 1)[0])
-        if sys_id is None and "/" in suffix:
-            sys_id = name_to_id.get(suffix.split("/", 1)[0])
-        if sys_id is not None and node.external_system_id != sys_id:
-            node.external_system_id = sys_id
-            updated += 1
-    await session.flush()
-    return updated
 
 
 async def list_external_systems(session: AsyncSession, repository_id: str) -> list[ExternalSystem]:
@@ -180,3 +194,51 @@ async def batch_upsert_symbols(
             parent_name=getattr(sym, "parent_name", None),
         ),
     )
+
+
+# ---------------------------------------------------------------------------
+# External systems — Neo4j graph-node linking
+# ---------------------------------------------------------------------------
+
+async def _neo4j_link_graph_nodes_to_external_systems(
+    session: AsyncSession,
+    repository_id: str,
+    name_to_id: dict[str, int],
+) -> int:
+    if not name_to_id:
+        return 0
+    await ensure_neo4j_schema()
+    prefix = "external:"
+    updated = 0
+    async with await neo4j_session() as neo_session:
+        result = await neo_session.run(
+            """
+            MATCH (n:RepoWiseGraphNode {repository_id: $repository_id})
+            WHERE n.node_id STARTS WITH $prefix
+            RETURN n.node_id AS node_id, n.external_system_id AS external_system_id
+            """,
+            repository_id=repository_id,
+            prefix=prefix,
+        )
+        async for record in result:
+            suffix = str(record["node_id"])[len(prefix) :]
+            sys_id = name_to_id.get(suffix)
+            if sys_id is None and "." in suffix:
+                sys_id = name_to_id.get(suffix.split(".", 1)[0])
+            if sys_id is None and "/" in suffix:
+                sys_id = name_to_id.get(suffix.split("/", 1)[0])
+            if sys_id is not None and record["external_system_id"] != sys_id:
+                await neo_session.run(
+                    """
+                    MATCH (n:RepoWiseGraphNode {
+                        repository_id: $repository_id,
+                        node_id: $node_id
+                    })
+                    SET n.external_system_id = $external_system_id
+                    """,
+                    repository_id=repository_id,
+                    node_id=record["node_id"],
+                    external_system_id=sys_id,
+                )
+                updated += 1
+    return updated

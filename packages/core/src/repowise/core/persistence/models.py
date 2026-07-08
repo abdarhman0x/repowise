@@ -11,7 +11,9 @@ repowise.core.ingestion.models.Symbol in files that import from both modules.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import UTC, datetime
+from typing import Any, TypeVar
 from uuid import uuid4
 
 from sqlalchemy import (
@@ -26,6 +28,55 @@ from sqlalchemy import (
     UniqueConstraint,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+T = TypeVar("T", bound="Base")
+
+
+def _coerce_storage_value(column: object, value: Any) -> Any:
+    """Coerce a graph-store property to the ORM column's Python type."""
+    if value is None:
+        return None
+    py_type = getattr(getattr(column, "type", None), "python_type", None)
+    if py_type is None:
+        return value
+    try:
+        if py_type is bool:
+            return bool(value)
+        if py_type is int:
+            return int(value)
+        if py_type is float:
+            return float(value)
+        if py_type is str:
+            return str(value)
+    except (TypeError, ValueError):
+        return value
+    return value
+
+
+def _from_storage(model_cls: type[T], repository_id: str, props: Mapping[str, Any]) -> T:
+    """Build a detached ORM instance from external graph-store properties."""
+    from sqlalchemy import inspect as sa_inspect
+
+    mapper = sa_inspect(model_cls)
+    kwargs: dict[str, Any] = {"repository_id": repository_id}
+    valid_keys = {column.key for column in mapper.columns}
+    for key, value in props.items():
+        if key in valid_keys and key not in ("repository_id",):
+            kwargs[key] = _coerce_storage_value(mapper.columns[key], value)
+    if "id" not in kwargs:
+        kwargs["id"] = props.get("id") or _new_uuid()
+    if "created_at" not in kwargs:
+        kwargs["created_at"] = props.get("created_at") or _now_utc()
+    for column in mapper.columns:
+        if column.key in kwargs:
+            continue
+        default = column.default
+        if default is not None:
+            arg = default.arg
+            kwargs[column.key] = arg() if callable(arg) else arg
+        elif column.nullable:
+            kwargs[column.key] = None
+    return model_cls(**kwargs)
 
 
 def _new_uuid() -> str:
@@ -188,6 +239,20 @@ class GraphNode(Base):
 
     __table_args__ = (UniqueConstraint("repository_id", "node_id", name="uq_graph_node"),)
 
+    @classmethod
+    def from_storage(cls, repository_id: str, props: Mapping[str, Any]) -> GraphNode:
+        """Build a detached node from Neo4j (or other external graph store) properties."""
+        return _from_storage(cls, repository_id, props)
+
+    @staticmethod
+    def upsert_to_storage(node_data: Mapping[str, Any]) -> dict[str, Any]:
+        """Strip persistence-owned keys before writing to an external graph store."""
+        return {
+            key: value
+            for key, value in node_data.items()
+            if key not in ("id", "repository_id", "created_at")
+        }
+
 
 class ExternalSystem(Base):
     """A third-party dependency declared in a repo manifest (package.json,
@@ -249,6 +314,11 @@ class GraphEdge(Base):
             name="uq_graph_edge_typed",
         ),
     )
+
+    @classmethod
+    def from_storage(cls, repository_id: str, props: Mapping[str, Any]) -> GraphEdge:
+        """Build a detached edge from Neo4j (or other external graph store) properties."""
+        return _from_storage(cls, repository_id, props)
 
 
 class GraphMetric(Base):
@@ -1104,6 +1174,10 @@ class KnowledgeGraphLayer(Base):
 
     __table_args__ = (UniqueConstraint("repository_id", "layer_id", name="uq_kg_layer"),)
 
+    @classmethod
+    def from_storage(cls, repository_id: str, props: Mapping[str, Any]) -> KnowledgeGraphLayer:
+        return _from_storage(cls, repository_id, props)
+
 
 class KnowledgeGraphTourStep(Base):
     __tablename__ = "knowledge_graph_tour_steps"
@@ -1129,6 +1203,10 @@ class KnowledgeGraphTourStep(Base):
 
     __table_args__ = (UniqueConstraint("repository_id", "step_order", name="uq_kg_tour_step"),)
 
+    @classmethod
+    def from_storage(cls, repository_id: str, props: Mapping[str, Any]) -> KnowledgeGraphTourStep:
+        return _from_storage(cls, repository_id, props)
+
 
 class KnowledgeGraphProjectMeta(Base):
     """Project-level curated KG metadata — one row per repository.
@@ -1151,6 +1229,10 @@ class KnowledgeGraphProjectMeta(Base):
     )
 
     __table_args__ = (UniqueConstraint("repository_id", name="uq_kg_project_meta"),)
+
+    @classmethod
+    def from_storage(cls, repository_id: str, props: Mapping[str, Any]) -> KnowledgeGraphProjectMeta:
+        return _from_storage(cls, repository_id, props)
 
 
 class KnowledgeGraphNodeMeta(Base):
@@ -1176,6 +1258,10 @@ class KnowledgeGraphNodeMeta(Base):
     )
 
     __table_args__ = (UniqueConstraint("repository_id", "node_id", name="uq_kg_node_meta"),)
+
+    @classmethod
+    def from_storage(cls, repository_id: str, props: Mapping[str, Any]) -> KnowledgeGraphNodeMeta:
+        return _from_storage(cls, repository_id, props)
 
 
 class PipelineJob(Base):

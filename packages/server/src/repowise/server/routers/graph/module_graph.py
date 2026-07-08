@@ -6,7 +6,8 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from repowise.core.persistence.models import GraphEdge, GraphNode, Page
+from repowise.core.persistence.crud.graph import list_graph_edges, list_graph_nodes
+from repowise.core.persistence.models import Page
 from repowise.server.deps import get_db_session
 from repowise.server.routers.graph._common import with_repo
 from repowise.server.schemas import (
@@ -29,8 +30,7 @@ async def module_graph(
     _repo: object = Depends(with_repo),
 ) -> ModuleGraphResponse:
     """Collapsed directory-level graph: one node per top-level path segment."""
-    node_result = await session.execute(select(GraphNode).where(GraphNode.repository_id == repo_id))
-    nodes = node_result.scalars().all()
+    nodes = await list_graph_nodes(session, repo_id)
 
     # Group nodes by first path segment, detecting monorepo roots
     first_level: dict[str, list[GraphNode]] = {}
@@ -113,8 +113,7 @@ async def module_graph(
         )
 
     # Build inter-module edges from file-level edges
-    edge_result = await session.execute(select(GraphEdge).where(GraphEdge.repository_id == repo_id))
-    edges = edge_result.scalars().all()
+    edges = await list_graph_edges(session, repo_id)
 
     edge_counts: dict[tuple[str, str], int] = {}
     for e in edges:

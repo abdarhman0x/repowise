@@ -26,10 +26,10 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Iterable
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from repowise.core.persistence import GraphNode
+from repowise.core.persistence.crud.graph import list_graph_nodes
+from repowise.core.persistence.models import GraphNode
 
 from .containers import container_id
 from .models import Component
@@ -135,20 +135,12 @@ async def _files_in(
     container_path: str,
     *,
     sibling_roots: Iterable[str] = (),
-) -> list[GraphNode]:
-    stmt = select(GraphNode).where(
-        GraphNode.repository_id == repository_id,
-        GraphNode.node_type == "file",
-        # Unresolved-import / dependency targets are not source files.
-        ~GraphNode.node_id.like("external:%"),
-    )
-    if container_path:
-        prefix = container_path + "/"
-        stmt = stmt.where(
-            (GraphNode.node_id == container_path) | GraphNode.node_id.like(prefix + "%")
-        )
-    result = await session.execute(stmt)
-    nodes = list(result.scalars())
+) -> list:
+    nodes = [
+        n
+        for n in await list_graph_nodes(session, repository_id, node_type="file")
+        if not n.node_id.startswith("external:")
+    ]
 
     # The LIKE prefix can over-select on a shared substring (e.g. "packages/core"
     # must not capture "packages/core-extras/foo.py"). Final exact filter.

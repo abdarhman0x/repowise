@@ -163,6 +163,13 @@ async def persist_result(result: Any, repo_path: Path) -> None:
 
     await engine.dispose()
 
+    # Neo4j's async driver is loop-bound; release it before this asyncio.run
+    # ends so a later CLI phase (or the next command) does not reuse sockets
+    # attached to a closed event loop.
+    from repowise.core.persistence.graph_database import close_graph_engine
+
+    await close_graph_engine()
+
 
 # ---------------------------------------------------------------------------
 # run-mode / git-tier resume helpers

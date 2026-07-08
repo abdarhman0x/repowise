@@ -5,14 +5,9 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from sqlalchemy import select
-
+from repowise.core.persistence.crud.graph import list_graph_edges, list_graph_nodes
 from repowise.core.persistence.database import get_session
-from repowise.core.persistence.models import (
-    GitMetadata,
-    GraphEdge,
-    GraphNode,
-)
+from repowise.core.persistence.models import GitMetadata
 from repowise.server.mcp_server._helpers import (
     _get_exclude_spec,
     _get_repo,
@@ -48,19 +43,11 @@ async def get_dependency_path(source: str, target: str, repo: str | None = None)
     async with get_session(ctx.session_factory) as session:
         repository = await _get_repo(session)
 
-        edge_result = await session.execute(
-            select(GraphEdge).where(
-                GraphEdge.repository_id == repository.id,
-            )
+        edges = await list_graph_edges(session, repository.id)
+        nodes = filter_graph_nodes(
+            await list_graph_nodes(session, repository.id),
+            exclude_spec,
         )
-        edges = edge_result.scalars().all()
-
-        node_result = await session.execute(
-            select(GraphNode).where(
-                GraphNode.repository_id == repository.id,
-            )
-        )
-        nodes = filter_graph_nodes(list(node_result.scalars().all()), exclude_spec)
 
     try:
         import networkx as nx

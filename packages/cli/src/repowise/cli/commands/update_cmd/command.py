@@ -37,6 +37,7 @@ from repowise.cli.helpers import (
     silence_logs_for_machine_output,
     write_update_pending,
 )
+from repowise.core.persistence.graph_database import close_graph_engine
 from repowise.core.reasoning import REASONING_MODES
 
 from .incremental import (
@@ -1062,6 +1063,8 @@ def update_command(
             await fts.index(page.page_id, page.title, page.content)
 
         await engine.dispose()
+
+        await close_graph_engine()
 
     if emitter is not None:
         emitter.stage("persist")

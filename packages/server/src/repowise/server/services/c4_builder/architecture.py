@@ -11,11 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from repowise.core.persistence import (
-    ExternalSystem,
-    GraphEdge,
-    GraphNode,
-)
+from repowise.core.persistence import ExternalSystem
 from repowise.core.persistence.crud import (
     file_node_meta_from_kg_nodes,
     get_kg_layers,
@@ -27,7 +23,8 @@ from repowise.core.persistence.crud import (
     upsert_kg_project_meta,
     upsert_kg_tour_steps,
 )
-from repowise.core.persistence.models import DeadCodeFinding, GitMetadata, Page
+from repowise.core.persistence.crud.graph import list_graph_edges, list_graph_nodes
+from repowise.core.persistence.models import DeadCodeFinding, GitMetadata, GraphNode, Page
 
 from .models import (
     ArchEdge,
@@ -390,11 +387,9 @@ async def build_architecture_view(
         return empty
 
     # -- Load nodes --
-    node_query = select(GraphNode).where(GraphNode.repository_id == repo_id)
-    if not include_symbols:
-        node_query = node_query.where(GraphNode.node_type == "file")
-    result = await session.execute(node_query)
-    all_nodes: list[GraphNode] = list(result.scalars())
+    all_nodes = await list_graph_nodes(
+        session, repo_id, node_type=None if include_symbols else "file"
+    )
     if not all_nodes:
         return empty
 
@@ -402,8 +397,7 @@ async def build_architecture_view(
     file_nodes = [n for n in all_nodes if n.node_type == "file"]
 
     # -- Load edges --
-    edge_result = await session.execute(select(GraphEdge).where(GraphEdge.repository_id == repo_id))
-    all_edges: list[GraphEdge] = list(edge_result.scalars())
+    all_edges = await list_graph_edges(session, repo_id)
 
     in_degree: dict[str, int] = defaultdict(int)
     out_degree: dict[str, int] = defaultdict(int)
